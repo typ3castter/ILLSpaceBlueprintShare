@@ -1,5 +1,20 @@
 """ILLSpace blueprint share -- core engine (GUI-agnostic). Standard GVAS Blueprints.sav."""
-import struct, shutil, os
+import struct, shutil, os, time
+
+def _make_backup(target_path):
+    """Copy target into a 'backups' subfolder beside it, using a timestamped name.
+    Keeps the main save folder uncluttered. Creates the folder if needed.
+    Returns the full backup path."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(target_path)), "backups")
+    os.makedirs(folder, exist_ok=True)
+    base = os.path.basename(target_path)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(folder, f"{base}.{stamp}.bak")
+    n = 1
+    while os.path.exists(dest):           # avoid clobbering a same-second backup
+        dest = os.path.join(folder, f"{base}.{stamp}-{n}.bak"); n += 1
+    shutil.copyfile(target_path, dest)
+    return dest
 
 class GReader:
     def __init__(self, data): self.b=data; self.o=0; self.N=len(data)
@@ -109,13 +124,7 @@ def merge_one(target_path, incoming_path, make_backup=True):
     ib=open(incoming_path,"rb").read(); iinfo=parse_array(ib)
     if iinfo["count"]<1: raise ValueError("incoming file contains no blueprint")
     i0,i1=iinfo["spans"][0]; blob=ib[i0:i1]; nm=iinfo["names"][0]; L=len(blob)
-    backup_path=None
-    if make_backup:
-        backup_path=target_path+".bak"
-        n=1
-        while os.path.exists(backup_path):
-            backup_path=f"{target_path}.bak{n}"; n+=1
-        shutil.copyfile(target_path, backup_path)
+    backup_path = _make_backup(target_path) if make_backup else None
     head=bytearray(b)
     struct.pack_into("<q",head,info["size_pos"],info["size"]+L)
     struct.pack_into("<i",head,info["count_pos"],info["count"]+1)
@@ -211,12 +220,7 @@ def merge_one_v2(target_path, incoming_path, make_backup=True, auto_suffix=True)
         if final_name!=orig_name:
             blob=rename_blob(blob, final_name); renamed_from=orig_name
     L=len(blob)
-    backup_path=None
-    if make_backup:
-        backup_path=target_path+".bak"; n=1
-        while os.path.exists(backup_path):
-            backup_path=f"{target_path}.bak{n}"; n+=1
-        shutil.copyfile(target_path, backup_path)
+    backup_path = _make_backup(target_path) if make_backup else None
     head=bytearray(b)
     struct.pack_into("<q",head,info["size_pos"],info["size"]+L)
     struct.pack_into("<i",head,info["count_pos"],info["count"]+1)
@@ -237,12 +241,7 @@ def delete_one(target_path, index0, make_backup=True):
         # deleting the last one -> empty array (count 0). Remove the struct-array element header too?
         # Safer: keep framing, set count 0, remove the single struct blob, fix sizes.
         pass
-    backup_path=None
-    if make_backup:
-        backup_path=target_path+".bak"; n=1
-        while os.path.exists(backup_path):
-            backup_path=f"{target_path}.bak{n}"; n+=1
-        shutil.copyfile(target_path, backup_path)
+    backup_path = _make_backup(target_path) if make_backup else None
     head=bytearray(b)
     struct.pack_into("<q",head,info["size_pos"],info["size"]-L)
     struct.pack_into("<i",head,info["count_pos"],info["count"]-1)
@@ -276,12 +275,7 @@ def reorder(target_path, new_order, make_backup=True):
     expected = [info["names"][i] for i in new_order]
     if chk["count"] != n or chk["names"] != expected or len(out) != len(b):
         raise RuntimeError("reorder self-verify failed; target not modified")
-    backup_path = None
-    if make_backup:
-        backup_path = target_path + ".bak"; k = 1
-        while os.path.exists(backup_path):
-            backup_path = f"{target_path}.bak{k}"; k += 1
-        shutil.copyfile(target_path, backup_path)
+    backup_path = _make_backup(target_path) if make_backup else None
     open(target_path, "wb").write(out)
     return chk["names"], backup_path
 
@@ -316,11 +310,6 @@ def rename_one(target_path, index0, new_name, make_backup=True):
     chk = parse_array(out)
     if chk["count"] != info["count"] or chk["names"][index0] != new_name:
         raise RuntimeError("rename self-verify failed; target not modified")
-    backup_path = None
-    if make_backup:
-        backup_path = target_path + ".bak"; k = 1
-        while os.path.exists(backup_path):
-            backup_path = f"{target_path}.bak{k}"; k += 1
-        shutil.copyfile(target_path, backup_path)
+    backup_path = _make_backup(target_path) if make_backup else None
     open(target_path, "wb").write(out)
     return new_name, chk["count"], backup_path

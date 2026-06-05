@@ -1,0 +1,11 @@
+# PyInstaller build output
+build/
+dist/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# This tool's save backups
+backups/
+*.bak
