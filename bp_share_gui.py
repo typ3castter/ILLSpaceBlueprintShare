@@ -23,7 +23,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ILLSpace Blueprint Share")
-        self.geometry("820x560")
+        self.geometry("900x560")
         self.minsize(720, 480)
         self.bp_path = tk.StringVar()
         self._reorder_bak_path = None   # which file we've already .bak'd this session (limits reorder backups)
@@ -59,6 +59,7 @@ class App(tk.Tk):
         ttk.Button(act, text="Move \u25b2", command=lambda: self.move_selected(-1)).pack(side="left", padx=(8,0))
         ttk.Button(act, text="Move \u25bc", command=lambda: self.move_selected(+1)).pack(side="left", padx=(2,0))
         ttk.Button(act, text="Delete selected", command=self.delete_selected).pack(side="right")
+        ttk.Button(act, text="Fix hidden", command=self.fix_hidden).pack(side="right", padx=(0,8))
 
         # --- status ---
         self.status=tk.StringVar(value="Pick your Blueprints.sav to begin.  Double-click a row to rename.  Close the game before editing.")
@@ -216,6 +217,36 @@ class App(tk.Tk):
                 f"Backup saved as:\n{bak}\n\nStart the game to confirm.")
         except Exception as e:
             messagebox.showerror("Delete failed", f"{e}\n\nYour file was NOT changed.")
+
+    def fix_hidden(self):
+        p=self.bp_path.get().strip()
+        if not os.path.isfile(p): messagebox.showwarning("No file","Pick your Blueprints.sav first."); return
+        try:
+            temps=bp_core.find_temp_id_blueprints(p)
+        except Exception as e:
+            messagebox.showerror("Read error", str(e)); return
+        if not temps:
+            self.status.set("No hidden (temp-ID) blueprints found.")
+            messagebox.showinfo("Nothing to fix",
+                "No hidden blueprints found.\n\nEvery blueprint already has a proper ID.")
+            return
+        listing="\n".join(f"   #{i+1}  {nm}" for i,nm in temps)
+        if not messagebox.askyesno("Fix hidden blueprints",
+                "These blueprints have a placeholder ID and won't show in the game's build menu:\n\n"
+                f"{listing}\n\n"
+                "Give each a proper unique ID so the game shows them?\n\n"
+                "A backup (.bak) will be made first.\nMake sure the GAME IS CLOSED."):
+            return
+        try:
+            changes,bak=bp_core.fix_temp_station_ids(p,make_backup=True)
+            self.refresh()
+            fixed=", ".join(f"'{nm}'" for _,nm,_,_ in changes)
+            self.status.set(f"Fixed {len(changes)} blueprint(s): {fixed}. Backup: {os.path.basename(bak)}")
+            messagebox.showinfo("Fixed",
+                f"Gave a proper ID to {len(changes)} blueprint(s):\n{fixed}\n\n"
+                f"Backup saved as:\n{bak}\n\nStart the game -- they should now appear in the build menu.")
+        except Exception as e:
+            messagebox.showerror("Fix failed", f"{e}\n\nYour file was NOT changed.")
 
 if __name__=="__main__":
     try:

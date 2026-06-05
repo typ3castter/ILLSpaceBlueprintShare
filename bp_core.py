@@ -313,3 +313,73 @@ def rename_one(target_path, index0, new_name, make_backup=True):
     backup_path = _make_backup(target_path) if make_backup else None
     open(target_path, "wb").write(out)
     return new_name, chk["count"], backup_path
+
+# ---------- additions: fix temp/placeholder StationId (hidden-in-game blueprints) ----------
+
+import uuid
+
+def _get_strprop(blob, field):
+    f=_find_strprop_in_blob(blob, field)
+    return f[3] if f else None
+
+def _set_strprop_in_blob(blob, field, new_value):
+    """Set a top-level StrProperty's value in a struct blob; fix that property's size.
+    Returns (new_blob, byte_delta). If the field is absent, returns (blob, 0)."""
+    found=_find_strprop_in_blob(blob, field)
+    if not found:
+        return blob, 0
+    size_pos, vstart, vend, _old = found
+    new_val=_encode_fstr(new_value)
+    delta=len(new_val)-(vend-vstart)
+    out=bytearray(blob)
+    out[vstart:vend]=new_val
+    old_size=struct.unpack_from("<q", out, size_pos)[0]
+    struct.pack_into("<q", out, size_pos, old_size+delta)
+    return bytes(out), delta
+
+def find_temp_id_blueprints(target_path, temp_marker="TempForSaveWidget"):
+    """Return [(index0, name)] for blueprints whose StationId is the temp placeholder
+    (these are the ones the game hides)."""
+    b=open(target_path,"rb").read(); info=parse_array(b)
+    out=[]
+    for i in range(info["count"]):
+        s0,s1=info["spans"][i]
+        if _get_strprop(b[s0:s1],"StationId")==temp_marker:
+            out.append((i, info["names"][i]))
+    return out
+
+def fix_temp_station_ids(target_path, make_backup=True, temp_marker="TempForSaveWidget"):
+    """Give every blueprint whose StationId is the temp placeholder a fresh, properly
+    formatted unique ID (<ActiveMissionMapId>_<32 hex>) and matching CleanStationId.
+    Returns (changes, backup_path) where changes = [(index0, name, old_sid, new_sid)].
+    If nothing needs fixing, returns ([], None)."""
+    b=open(target_path,"rb").read(); info=parse_array(b)
+    blobs=[b[s0:s1] for (s0,s1) in info["spans"]]
+    changes=[]; total_delta=0
+    for i in range(info["count"]):
+        if _get_strprop(blobs[i],"StationId")!=temp_marker:
+            continue
+        mapid=_get_strprop(blobs[i],"ActiveMissionMapId") or "Milky_Way_Sol_Earth_Site4"
+        hexid=uuid.uuid4().hex.upper()                 # 32 hex chars, like the game's IDs
+        new_sid=f"{mapid}_{hexid}"; new_clean=f"_{hexid}"
+        nb,d1=_set_strprop_in_blob(blobs[i],"StationId",new_sid)
+        nb,d2=_set_strprop_in_blob(nb,"CleanStationId",new_clean)
+        blobs[i]=nb; total_delta+=d1+d2
+        changes.append((i, info["names"][i], temp_marker, new_sid))
+    if not changes:
+        return [], None
+    head=bytearray(b)
+    struct.pack_into("<q",head,info["size_pos"],  info["size"] +total_delta)
+    struct.pack_into("<q",head,info["ssize_pos"], info["ssize"]+total_delta)
+    out=bytes(head[:info["structs_start"]]) + b"".join(blobs) + bytes(head[info["structs_end"]:])
+    chk=parse_array(out)
+    if chk["count"]!=info["count"]:
+        raise RuntimeError("fix self-verify failed; target not modified")
+    # confirm no temp markers remain
+    for i in range(chk["count"]):
+        s0,s1=chk["spans"][i]
+        if _get_strprop(out[s0:s1],"StationId")==temp_marker:
+            raise RuntimeError("fix self-verify failed; temp id still present")
+    backup_path=_make_backup(target_path) if make_backup else None
+    open(target_path,"wb").write(out)
+    return changes, backup_path
