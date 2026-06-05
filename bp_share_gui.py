@@ -10,7 +10,7 @@ Typical Blueprints.sav location:
 """
 import os, sys, traceback
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 try:
     import bp_core
@@ -23,9 +23,10 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("ILLSpace Blueprint Share")
-        self.geometry("680x520")
-        self.minsize(620, 460)
+        self.geometry("820x560")
+        self.minsize(720, 480)
         self.bp_path = tk.StringVar()
+        self._reorder_bak_path = None   # which file we've already .bak'd this session (limits reorder backups)
         self._build()
 
     def _build(self):
@@ -48,22 +49,26 @@ class App(tk.Tk):
         self.tree.pack(side="left", fill="both", expand=True, padx=(8,0), pady=8)
         sb=ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview); sb.pack(side="left", fill="y", pady=8)
         self.tree.configure(yscrollcommand=sb.set)
+        self.tree.bind("<Double-1>", lambda e: self.rename_selected())
 
         # --- actions ---
         act=ttk.Frame(self); act.pack(fill="x", **pad)
         ttk.Button(act, text="Export selected →  share file", command=self.export_selected).pack(side="left")
         ttk.Button(act, text="Merge a shared file  →  this list", command=self.merge_file).pack(side="left", padx=(8,0))
+        ttk.Button(act, text="Rename", command=self.rename_selected).pack(side="left", padx=(8,0))
+        ttk.Button(act, text="Move \u25b2", command=lambda: self.move_selected(-1)).pack(side="left", padx=(8,0))
+        ttk.Button(act, text="Move \u25bc", command=lambda: self.move_selected(+1)).pack(side="left", padx=(2,0))
         ttk.Button(act, text="Delete selected", command=self.delete_selected).pack(side="right")
 
         # --- status ---
-        self.status=tk.StringVar(value="Pick your Blueprints.sav to begin.  Close the game before merging.")
+        self.status=tk.StringVar(value="Pick your Blueprints.sav to begin.  Double-click a row to rename.  Close the game before editing.")
         ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w").pack(fill="x", side="bottom")
 
     def browse_bp(self):
         init = DEFAULT_HINT if os.path.isdir(DEFAULT_HINT) else os.path.expanduser("~")
         p=filedialog.askopenfilename(title="Select Blueprints.sav", initialdir=init,
                                      filetypes=[("Save files","*.sav"),("All files","*.*")])
-        if p: self.bp_path.set(p); self.refresh()
+        if p: self.bp_path.set(p); self._reorder_bak_path=None; self.refresh()
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
@@ -85,6 +90,63 @@ class App(tk.Tk):
         if not sel: return None
         vals=self.tree.item(sel[0],"values")
         return int(vals[0])-1, vals[1]
+
+    def _reselect_index0(self, i0):
+        kids=self.tree.get_children()
+        if 0<=i0<len(kids):
+            iid=kids[i0]
+            self.tree.selection_set(iid); self.tree.focus(iid); self.tree.see(iid)
+
+    def rename_selected(self):
+        p=self.bp_path.get().strip()
+        if not os.path.isfile(p): messagebox.showwarning("No file","Pick your Blueprints.sav first."); return
+        s=self._selected_index0()
+        if s is None: messagebox.showinfo("Pick one","Select a blueprint in the list to rename."); return
+        i0,name=s
+        new=simpledialog.askstring("Rename blueprint","New name:",initialvalue=name,parent=self)
+        if new is None: return
+        new=new.strip()
+        if not new: messagebox.showwarning("Empty name","The name cannot be empty."); return
+        if new==name: return
+        try:
+            existing=[n for _,n,_ in bp_core.list_blueprints(p)]
+        except Exception:
+            existing=[]
+        if new in existing and not messagebox.askyesno("Duplicate name",
+                f"You already have a blueprint called '{new}'.\nUse this name anyway?"):
+            return
+        if not messagebox.askyesno("Confirm rename",
+                f"Rename '{name}'  ->  '{new}' ?\n\n"
+                f"A backup (.bak) will be made first.\nMake sure the GAME IS CLOSED."):
+            return
+        try:
+            nm,cnt,bak=bp_core.rename_one(p,i0,new,make_backup=True)
+            self.refresh()
+            self._reselect_index0(i0)
+            self.status.set(f"Renamed to '{nm}'. Backup: {os.path.basename(bak)}")
+        except Exception as e:
+            messagebox.showerror("Rename failed", f"{e}\n\nYour file was NOT changed.")
+
+    def move_selected(self, direction):
+        p=self.bp_path.get().strip()
+        if not os.path.isfile(p): messagebox.showwarning("No file","Pick your Blueprints.sav first."); return
+        s=self._selected_index0()
+        if s is None: messagebox.showinfo("Pick one","Select a blueprint in the list to move."); return
+        i0,name=s
+        n=len(self.tree.get_children())
+        j=i0+direction
+        if j<0 or j>=n: return  # already at an edge; nothing to do
+        # Back up once per loaded file: repeated moves on a multi-MB save shouldn't pile up copies.
+        mk = (self._reorder_bak_path != p)
+        try:
+            names,bak=bp_core.move_blueprint(p,i0,direction,make_backup=mk)
+            if bak: self._reorder_bak_path=p
+            self.refresh()
+            self._reselect_index0(j)
+            tail=f"  Backup: {os.path.basename(bak)}" if bak else ""
+            self.status.set(f"Moved '{name}' {'up' if direction<0 else 'down'}.{tail}")
+        except Exception as e:
+            messagebox.showerror("Move failed", f"{e}\n\nYour file was NOT changed.")
 
     def export_selected(self):
         p=self.bp_path.get().strip()

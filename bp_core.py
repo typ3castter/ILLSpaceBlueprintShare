@@ -165,9 +165,14 @@ def _find_strprop_in_blob(blob, field):
     return None
 
 def _encode_fstr(s):
-    """UE FString: int32 length(incl null) + ascii bytes + null. (ASCII-only names.)"""
-    raw=s.encode("latin-1")+b"\x00"
-    return struct.pack("<i", len(raw)) + raw
+    """UE FString. Latin-1 names -> int32 len(incl null) + bytes + null.
+    Names with characters outside Latin-1 -> negative len + UTF-16-LE + null (UE convention)."""
+    try:
+        raw=s.encode("latin-1")+b"\x00"
+        return struct.pack("<i", len(raw)) + raw
+    except UnicodeEncodeError:
+        raw=s.encode("utf-16-le")+b"\x00\x00"
+        return struct.pack("<i", -(len(raw)//2)) + raw
 
 def rename_blob(blob, new_name):
     """Return a new struct blob with StationName set to new_name, sizes fixed. Pure bytes->bytes."""
@@ -248,3 +253,74 @@ def delete_one(target_path, index0, make_backup=True):
         raise RuntimeError("delete self-verify failed; target not modified")
     open(target_path,"wb").write(out)
     return nm, chk["count"], backup_path
+
+# ======================================================================
+# ADDITIONS: rename-in-place and reorder
+# ======================================================================
+
+def reorder(target_path, new_order, make_backup=True):
+    """Rewrite Blueprints.sav with structs in a new order.
+    new_order: list of 0-based CURRENT indices, a full permutation (len == count).
+               e.g. [2,0,1] means new slot0=old#2, slot1=old#0, slot2=old#1.
+    Total bytes are unchanged, so framing sizes (array size / inner size / count)
+    do not change -- we only rearrange the struct blobs.
+    Returns (new_names_list, backup_path)."""
+    b = open(target_path, "rb").read(); info = parse_array(b)
+    n = info["count"]
+    if sorted(new_order) != list(range(n)):
+        raise ValueError("new_order must be a permutation of 0..count-1")
+    blobs = [b[s0:s1] for (s0, s1) in info["spans"]]
+    new_region = b"".join(blobs[i] for i in new_order)
+    out = b[:info["structs_start"]] + new_region + info["tail"]
+    chk = parse_array(out)
+    expected = [info["names"][i] for i in new_order]
+    if chk["count"] != n or chk["names"] != expected or len(out) != len(b):
+        raise RuntimeError("reorder self-verify failed; target not modified")
+    backup_path = None
+    if make_backup:
+        backup_path = target_path + ".bak"; k = 1
+        while os.path.exists(backup_path):
+            backup_path = f"{target_path}.bak{k}"; k += 1
+        shutil.copyfile(target_path, backup_path)
+    open(target_path, "wb").write(out)
+    return chk["names"], backup_path
+
+def move_blueprint(target_path, index0, direction, make_backup=True):
+    """Convenience wrapper: move the blueprint at index0 up (-1) or down (+1) by one slot.
+    Returns (new_names_list, backup_path). No-op (returns current names, None) at an edge."""
+    info_names = [n for _, n, _ in list_blueprints(target_path)]
+    n = len(info_names)
+    j = index0 + direction
+    if not (0 <= index0 < n) or not (0 <= j < n):
+        return info_names, None
+    order = list(range(n)); order[index0], order[j] = order[j], order[index0]
+    return reorder(target_path, order, make_backup=make_backup)
+
+def rename_one(target_path, index0, new_name, make_backup=True):
+    """Rename the blueprint at 0-based index0 to new_name, in place.
+    Adjusts the StationName StrProperty size plus the array/inner framing sizes
+    by the byte delta. Returns (new_name, count, backup_path)."""
+    if new_name is None or not str(new_name).strip():
+        raise ValueError("new name is empty")
+    b = open(target_path, "rb").read(); info = parse_array(b)
+    if not (0 <= index0 < info["count"]):
+        raise IndexError("blueprint index out of range")
+    s0, s1 = info["spans"][index0]
+    old_blob = b[s0:s1]
+    new_blob = rename_blob(old_blob, new_name)
+    delta = len(new_blob) - len(old_blob)
+    head = bytearray(b)
+    struct.pack_into("<q", head, info["size_pos"],  info["size"]  + delta)
+    struct.pack_into("<q", head, info["ssize_pos"], info["ssize"] + delta)
+    out = bytes(head[:s0]) + new_blob + bytes(head[s1:])
+    chk = parse_array(out)
+    if chk["count"] != info["count"] or chk["names"][index0] != new_name:
+        raise RuntimeError("rename self-verify failed; target not modified")
+    backup_path = None
+    if make_backup:
+        backup_path = target_path + ".bak"; k = 1
+        while os.path.exists(backup_path):
+            backup_path = f"{target_path}.bak{k}"; k += 1
+        shutil.copyfile(target_path, backup_path)
+    open(target_path, "wb").write(out)
+    return new_name, chk["count"], backup_path
